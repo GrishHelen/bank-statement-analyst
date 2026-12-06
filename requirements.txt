@@ -6,3 +6,5 @@ python-dotenv==1.2.4
 httpx==0.28.1
 certifi==2026.10.23
 pytest==9.2.0
+fastapi==0.162.5
+uvicorn==0.54.0
