@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import openai
 
-from src.chat import ChatError, Message, Reply, ToolCall
+from src.chat import ChatError, Message, Reply, ToolCall, Usage
 from src.config import Settings
 from src.providers.common import API_ERRORS, build_ssl_context
 
@@ -106,4 +106,7 @@ def parse_reply(response: Any) -> Reply:
     text = (message.content or "").strip()
     if not text and not calls:
         raise ChatError("Модель вернула пустой ответ.")
-    return Reply(text, truncated=choice.finish_reason == "length", tool_calls=calls)
+    usage = None
+    if getattr(response, "usage", None) is not None:
+        usage = Usage(response.usage.prompt_tokens or 0, response.usage.completion_tokens or 0)
+    return Reply(text, truncated=choice.finish_reason == "length", tool_calls=calls, usage=usage)

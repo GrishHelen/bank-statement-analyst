@@ -46,11 +46,24 @@ def test_history_limit_keeps_complete_pairs_and_system_prompt() -> None:
     chat = ChatSession(model.complete, "Правила", max_history_turns=1)
     for question in ("Первый", "Второй", "Третий"):
         chat.ask(question)
-    assert model.requests[-1] == (
-        Message("system", "Правила"), Message("user", "Второй"),
-        Message("assistant", "Ответ"), Message("user", "Третий"),
-    )
+    system, *rest = model.requests[-1]
+    assert system.role == "system" and system.content.startswith("Правила")
+    assert rest == [Message("user", "Второй"), Message("assistant", "Ответ"), Message("user", "Третий")]
     assert len(chat.history) == 2
+
+
+def test_dropped_turns_are_compressed_into_memory() -> None:
+    model = FakeModel()
+    chat = ChatSession(model.complete, "Правила", max_history_turns=1)
+    for question in ("Сколько ушло на кафе в октябре?", "А на такси?", "Какие подписки?"):
+        chat.ask(question)
+    system = model.requests[-1][0].content
+    assert "Сжатая память" in system
+    assert "1. Сколько ушло на кафе в октябре?" in system
+    assert "А на такси?" not in system
+    assert chat.earlier_questions == ("Сколько ушло на кафе в октябре?", "А на такси?")
+    chat.reset()
+    assert chat.earlier_questions == () and chat.history == ()
 
 
 @pytest.mark.parametrize("text", [" ", "Слишком длинное сообщение"])

@@ -20,7 +20,7 @@ from gigachat.models import (
 )
 from gigachat.models.chat_completions import ChatFunctionCall
 
-from src.chat import ChatError, Message, Reply, ToolCall
+from src.chat import ChatError, Message, Reply, ToolCall, Usage
 from src.config import Settings
 from src.providers.common import API_ERRORS, build_ssl_context
 
@@ -144,7 +144,11 @@ def parse_reply(response: ChatCompletionResponse) -> Reply:
     text = "\n".join(parts).strip()
     if not text and not calls:
         raise ChatError("Модель вернула пустой ответ.")
-    return Reply(text, truncated=truncated, tool_calls=tuple(calls), state=state)
+    usage = None
+    reported = getattr(response, "usage", None)
+    if reported is not None:
+        usage = Usage(reported.input_tokens or 0, reported.output_tokens or 0)
+    return Reply(text, truncated=truncated, tool_calls=tuple(calls), state=state, usage=usage)
 
 
 def to_tool_call(call: ChatFunctionCall) -> ToolCall:

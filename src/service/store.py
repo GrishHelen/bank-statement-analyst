@@ -2,7 +2,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from src.chat import Message
+from src.chat import MEMORY_QUESTIONS, Message
 from src.importers.csv_statement import Statement, Transaction
 
 SCHEMA = """
@@ -65,6 +65,7 @@ class Attempt:
     attempt_id: str
     statement: Statement | None
     history: list[Message]
+    earlier: list[str] = field(default_factory=list)
 
 
 def utc_now() -> datetime:
@@ -237,10 +238,15 @@ class Store:
                 "SELECT role, text FROM history WHERE session_id = ? ORDER BY id DESC LIMIT ?",
                 (session_id, history_limit),
             ).fetchall()
+            earlier = db.execute(
+                "SELECT text FROM history WHERE session_id = ? AND role = 'user' ORDER BY id DESC LIMIT ? OFFSET ?",
+                (session_id, MEMORY_QUESTIONS, history_limit // 2),
+            ).fetchall()
 
         statement = decode_statement(session["statement"]) if session["statement"] else None
         return Attempt(session_id, request_id, attempt_id, statement,
-                       [Message(row["role"], row["text"]) for row in reversed(history)])
+                       [Message(row["role"], row["text"]) for row in reversed(history)],
+                       [row["text"] for row in reversed(earlier)])
 
     def fail(self, attempt: Attempt, code: str) -> None:
         with self.transaction(write=True) as db:

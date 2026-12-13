@@ -8,12 +8,13 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from src.chat import AskModel, ChatSession, Message, Reply
+from src.chat import AskModel, ChatSession, LimitReached, Message, Reply
 from src.config import Settings
 from src.prompts import SYSTEM_PROMPT
 from src.service.store import Attempt, ReminderProposal
 from src.tools.base import Tool, ToolError, ToolRegistry
 from src.tools.statement_tools import StatementStore, make_tools
+from src.tracing import Meter
 
 API_PROMPT = """
 В HTTP-сервисе попроси загрузить выписку через API, если она нужна.
@@ -53,6 +54,8 @@ class Turn:
     proposal: ReminderProposal | None
     trace: list[dict[str, Any]]
     labels: list[dict[str, str]]
+    meter: Meter
+    stopped: str | None = None
 
 
 def money(amount: float, currency: str) -> str:
@@ -136,11 +139,13 @@ def trace_record(result: dict[str, Any]) -> dict[str, Any]:
     step = {"tool": result["tool"], "ok": result["ok"]}
     if not result["ok"]:
         step["error_code"] = result["error"]["code"]
-    elif result["tool"] == "search_transactions":
+    else:
         data = result["result"]
-        step["total_found"] = data["total_found"]
-        step["returned"] = data["returned"]
-        step["period"] = {key: data["period"][key] for key in ("date_from", "date_to")}
+        if result["tool"] == "search_transactions":
+            step["total_found"] = data["total_found"]
+            step["returned"] = data["returned"]
+        if isinstance(data, dict) and "period" in data:
+            step["period"] = {key: data["period"][key] for key in ("date_from", "date_to")}
     return step
 
 
@@ -160,6 +165,8 @@ def run_turn(
     inspect: TraceSink | None = None,
 ) -> Turn:
     statement = attempt.statement
+    meter = Meter(ask_model, settings.max_request_tokens, settings.price_per_1k_tokens)
+    ask_model = meter
     store = StatementStore()
     store.statement = statement
     registry = tool_factory(store)
@@ -183,7 +190,12 @@ def run_turn(
     def complete(messages: list[Message], specifications: list[dict[str, Any]]) -> Reply:
         context = [messages[0], *attempt.history, *messages[1:]]
         results = [json.loads(message.content) for message in messages if message.role == "tool"]
-        trace.extend(trace_record(result) for result in results[len(trace):])
+        calls = [call for message in messages for call in message.tool_calls]
+        for index in range(len(trace), len(results)):
+            record = trace_record(results[index])
+            trace.append(record)
+            arguments = calls[index].arguments if index < len(calls) else None
+            meter.record_tool(record["tool"], arguments, record["ok"], record)
 
         reads = [result for result in results if result["tool"] in READ_TOOLS]
         if any(result["ok"] for result in reads):
@@ -223,7 +235,10 @@ def run_turn(
     chat = ChatSession(
         complete, SYSTEM_PROMPT + API_PROMPT + statement_context + f"\nТекущее время: {clock().isoformat()}.",
         max_history_turns=settings.max_history_turns, max_input_chars=settings.max_input_chars,
-        tools=registry, max_steps=settings.max_agent_steps,
+        tools=registry, max_steps=settings.max_agent_steps, earlier_questions=attempt.earlier,
     )
-    reply = chat.ask(text)
-    return Turn(reply, proposal, trace, labels)
+    try:
+        reply = chat.ask(text)
+    except LimitReached as exc:
+        return Turn(Reply(str(exc)), None, trace, labels, meter, exc.kind)
+    return Turn(reply, proposal, trace, labels, meter)
