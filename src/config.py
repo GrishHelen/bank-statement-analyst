@@ -34,6 +34,9 @@ class Settings:
     ca_bundle_file: Path | None = None
     max_history_turns: int = 5
     max_input_chars: int = 4000
+    max_request_tokens: int = 20000
+    price_per_1k_tokens: float = 0.0
+    trace_file: Path | None = None
 
 
 def load_settings(env_file: Path) -> Settings:
@@ -94,6 +97,12 @@ def load_settings(env_file: Path) -> Settings:
         if not ca_bundle.is_file():
             raise ConfigurationError("Файл сертификатов GIGACHAT_CA_BUNDLE_FILE не найден.")
         ca_bundle = ca_bundle.resolve()
+    trace_path = value("APP_TRACE_FILE", "data/local/trace.jsonl")
+    trace_file: Path | None = None
+    if trace_path.lower() not in {"off", "none", "-"}:
+        trace_file = Path(trace_path).expanduser()
+        if not trace_file.is_absolute():
+            trace_file = env_file.parent / trace_file
     return Settings(
         credentials=credentials,
         provider=provider,
@@ -111,6 +120,9 @@ def load_settings(env_file: Path) -> Settings:
         temperature=decimal("GIGACHAT_TEMPERATURE", 0.3, 0.0, 2.0),
         max_history_turns=integer("APP_MAX_HISTORY_TURNS", 5, 1, 50),
         max_input_chars=integer("APP_MAX_INPUT_CHARS", 4000, 1, 16000),
+        max_request_tokens=integer("APP_MAX_REQUEST_TOKENS", 20000, 500, 500000),
+        price_per_1k_tokens=decimal("APP_PRICE_PER_1K_TOKENS", 0.0, 0.0, 1000.0),
+        trace_file=trace_file,
     )
 
 

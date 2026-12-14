@@ -21,6 +21,7 @@ from src.importers.csv_statement import MAX_FILE_BYTES, StatementError, parse_st
 from src.service.agent import ToolFactory, TraceSink, run_turn
 from src.service.store import Attempt, ServiceError, Store, utc_now
 from src.tools.statement_tools import make_tools
+from src.tracing import TraceWriter
 
 
 class UserMessage(BaseModel):
@@ -87,6 +88,7 @@ def create_app(
 
     lease = timedelta(seconds=max(60, settings.timeout * settings.max_agent_steps * 3 + 15))
     store = Store(db_path, clock, lease)
+    traces = TraceWriter(settings.trace_file)
     app = FastAPI(title="Аналитик банковских выписок")
     bearer = HTTPBearer(auto_error=False)
 
@@ -157,13 +159,19 @@ def create_app(
             return claim
         try:
             turn = run_turn(claim, text, ask_model, settings, clock, tool_factory, inspect)
-            response: dict[str, Any] = {"request_id": request_id, "trace": turn.trace}
+            usage = turn.meter.totals()
+            response: dict[str, Any] = {"request_id": request_id, "trace": turn.trace, "usage": usage}
             if turn.proposal is None:
                 response.update(type="answer", text=turn.reply.text, truncated=turn.reply.truncated)
                 if turn.labels:
                     response["untrusted_labels"] = turn.labels
+                if turn.stopped:
+                    response["stopped"] = turn.stopped
             else:
                 response["type"] = "confirmation_required"
+            traces.write({"channel": "api", "client": owner, "session_id": session_id, "request_id": request_id,
+                          "question": text, "type": response["type"], "stopped": turn.stopped,
+                          "usage": usage, "events": turn.meter.events})
             return store.finish(claim, text, turn.reply.text, response, turn.proposal)
         except ServiceError as exc:
             store.fail(claim, exc.code)

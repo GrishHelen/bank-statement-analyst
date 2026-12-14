@@ -17,6 +17,24 @@ class ChatError(Exception):
     """Ошибка с текстом, который можно показать пользователю."""
 
 
+class LimitReached(ChatError):
+    kind = "steps"
+
+
+class BudgetExceeded(LimitReached):
+    kind = "budget"
+
+
+@dataclass(frozen=True)
+class Usage:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
+
 @dataclass(frozen=True)
 class ToolCall:
     id: Optional[str]
@@ -43,9 +61,28 @@ class Reply:
     state: Optional[str] = None
     trace: tuple[ToolTrace, ...] = field(default=())
     steps: int = 1
+    usage: Optional[Usage] = None
 
 
 AskModel = Callable[[list[Message], list[dict[str, Any]]], Reply]
+
+MEMORY_QUESTIONS = 10
+MEMORY_QUESTION_CHARS = 150
+
+
+def memory_note(questions: list[str]) -> str:
+    if not questions:
+        return ""
+    lines = [f"{index}. {question}" for index, question in enumerate(questions, 1)]
+    return (
+        "\n\nСжатая память диалога. Раньше пользователь спрашивал (ответы не сохранены, "
+        "при необходимости заново вызови инструмент):\n" + "\n".join(lines)
+    )
+
+
+def shorten(text: str, limit: int = MEMORY_QUESTION_CHARS) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 class ChatSession:
@@ -58,6 +95,7 @@ class ChatSession:
         tools: ToolRegistry | None = None,
         max_steps: int = 5,
         on_step: Callable[[ToolTrace], None] | None = None,
+        earlier_questions: list[str] | None = None,
     ) -> None:
         self.ask_model = ask_model
         self.system = Message("system", system_prompt)
@@ -67,13 +105,27 @@ class ChatSession:
         self.max_steps = max_steps
         self.on_step = on_step
         self._history: list[Message] = []
+        self._earlier: list[str] = [shorten(q) for q in (earlier_questions or [])][-MEMORY_QUESTIONS:]
 
     @property
     def history(self) -> tuple[Message, ...]:
         return tuple(self._history)
 
+    @property
+    def earlier_questions(self) -> tuple[str, ...]:
+        return tuple(self._earlier)
+
     def reset(self) -> None:
         self._history.clear()
+        self._earlier.clear()
+
+    def remember(self, user_message: Message, answer: str) -> None:
+        self._history += [user_message, Message("assistant", answer)]
+        overflow = len(self._history) - 2 * self.max_history_turns
+        if overflow > 0:
+            dropped, self._history = self._history[:overflow], self._history[overflow:]
+            self._earlier += [shorten(m.content) for m in dropped if m.role == "user"]
+            self._earlier = self._earlier[-MEMORY_QUESTIONS:]
 
     def ask(self, text: str) -> Reply:
         text = text.strip()
@@ -82,7 +134,10 @@ class ChatSession:
         if len(text) > self.max_input_chars:
             raise ChatError(f"Сократите сообщение до {self.max_input_chars} символов.")
         user_message = Message("user", text)
-        messages = [self.system] + self._history + [user_message]
+        system = self.system
+        if self._earlier:
+            system = Message("system", self.system.content + memory_note(self._earlier))
+        messages = [system] + self._history + [user_message]
         specifications = self.tools.specifications() if self.tools else []
         trace: list[ToolTrace] = []
 
@@ -92,9 +147,7 @@ class ChatSession:
                 if not reply.text.strip():
                     raise ChatError("Модель вернула пустой ответ. Попробуйте другой вопрос.")
                 # Сохраняем пару сообщений только после успешного ответа.
-                self._history.append(user_message)
-                self._history.append(Message("assistant", reply.text))
-                self._history = self._history[-2 * self.max_history_turns:]
+                self.remember(user_message, reply.text)
                 return Reply(reply.text, truncated=reply.truncated, trace=tuple(trace), steps=step)
             if step == self.max_steps:
                 break
@@ -110,7 +163,7 @@ class ChatSession:
                     tool_call_id=call.id, name=call.name, state=reply.state,
                 ))
 
-        raise ChatError(
+        raise LimitReached(
             f"Агент не уложился в лимит {self.max_steps} шагов и остановлен. "
             "Уточните вопрос или разбейте его на части."
         )
