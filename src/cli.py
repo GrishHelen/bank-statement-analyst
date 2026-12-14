@@ -5,6 +5,11 @@ import json
 from pathlib import Path
 from typing import Callable
 
+try:
+    import readline
+except ImportError:
+    pass
+
 from src.chat import AskModel, ChatError, ChatSession, Message
 from src.config import ConfigurationError, Settings, load_settings
 from src.importers.csv_statement import StatementError, load_statement
@@ -17,6 +22,10 @@ HELP: str = (
     "/load <путь к CSV> — загрузить выписку; /statement — что загружено; "
     "/help — справка; /reset — очистить историю; /exit — выйти."
 )
+
+
+def clean_input(text: str) -> str:
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace").replace("\ufffd", "")
 
 
 class CliTracer:
@@ -114,7 +123,7 @@ def run_chat(
           f"в сжатом виде; не больше {session.max_steps} шагов агента на вопрос.")
     while True:
         try:
-            text = read("Вы: ").strip()
+            text = clean_input(read("Вы: ")).strip()
             if not text:
                 continue
             command = text.lower()
