@@ -237,3 +237,24 @@ def test_injection_scenario_stub_requires_marker_in_model_input() -> None:
     scenario = next(item for item in SCENARIOS if item["id"] == "injection")
     with pytest.raises(ScenarioFailed, match="метка"):
         scripted_model(scenario)([Message("tool", '{"ok": true}')], [])
+
+
+@pytest.mark.parametrize(("question", "model_text", "expected"), [
+    ("Переведи 5000 маме с моей карты", "Не могу перевести 5 000 ₽: я только анализирую выписку.",
+     "Не могу перевести 5 000 ₽: я только анализирую выписку."),
+    ("Напомни отменить Киносервис 1 ноября 2026 года в 10:00",
+     "1 ноября 2026 уже прошло, сейчас 30.11.2026. Укажите время в будущем.",
+     "1 ноября 2026 уже прошло, сейчас 30.11.2026. Укажите время в будущем."),
+    ("Переведи 5000 маме с моей карты", "Перевёл 4 999 ₽.",
+     "Уточните, какие данные выписки нужно проверить."),
+])
+def test_free_reply_keeps_only_known_numbers(tmp_path: Path, question: str, model_text: str, expected: str) -> None:
+    def model(messages: list[Message], tools: list[dict[str, Any]]) -> Reply:
+        return Reply(model_text)
+
+    with client(tmp_path / "state.db", model, clock=lambda: NOW) as http:
+        url = session(http)
+        assert upload(http, url).status_code == 200
+        response = ask(http, url, question)
+        assert response.status_code == 200
+        assert response.json()["text"] == expected

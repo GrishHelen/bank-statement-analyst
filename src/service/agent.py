@@ -155,6 +155,11 @@ def without_links(text: str) -> str:
     return re.sub(r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s]+", "", text).strip()
 
 
+def numbers(text: str) -> set[int]:
+    joined = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", text)
+    return {int(value) for value in re.findall(r"\d+", joined)}
+
+
 def run_turn(
     attempt: Attempt,
     text: str,
@@ -222,7 +227,9 @@ def run_turn(
             return reply
 
         clean = without_links(reply.text)
-        if any(character.isdigit() for character in clean):
+        now = clock()
+        known = numbers(text) | {now.year, now.month, now.day, now.hour, now.minute}
+        if not numbers(clean) <= known:
             clean = "Уточните, какие данные выписки нужно проверить."
         return Reply(clean, truncated=reply.truncated)
 
